@@ -1,0 +1,1493 @@
+---
+title: "Wild Pig Carcass Study Publication"
+author: "Luis G Salazar"
+format: html
+editor: visual
+---
+
+## Code for Reproduction
+
+## Libraries
+
+Load libraries to use
+
+```{r}
+#| label: libraries
+
+library(gt)           # For tables
+library(here)         # For uploading local data
+library(patchwork)    # For graphs
+library(RColorBrewer) # For graphs
+library(survival)     # For survival analysis
+library(survminer)    # For survival analysis
+library(tidyverse)    # Dplyr, ggplot2, etc.
+```
+
+## Data
+
+Load data for analysis. Data is not raw and already cleaned.
+
+```{r}
+#| label: data
+
+# For Carcass Persistence Analysis
+
+decomposition_cleaned <- read.csv(here("Data", "Decomposition_data_cleaned.csv"))
+drone_cleaned         <- read.csv(here("Data", "Drone_data_cleaned.csv"))
+camera_detections     <- read.csv(here("Data", "Camera_detections_checked.csv"))
+wildpig_contacts      <- read.csv(here("Data", "Wild_Pig_carcass_Contacts.csv"))
+```
+
+## Carcass Persistence
+
+Analysis for wild pig carcass persistence in Alberta:
+
+1.  Kaplan-Meier Survival Curves
+2.  Individual Carcass Decomposition Trajectories
+3.  Summary Tables with Stage Progression
+
+```{r}
+#| label: survival_analysis
+
+# 1. Kaplan-Meier Survival Curves
+
+# Create carcass-level dataset for multi-stage analysis
+carcass_multistage <- decomposition_cleaned %>%
+  group_by(Carcass_ID) %>%
+  summarize(
+    # Time to each stage (or censoring)
+    time_stage2 = if (any(Decomposition_State >= 2)) {
+      min(Days_Since_Deployment[Decomposition_State >= 2])
+    } else {
+      max(Days_Since_Deployment)
+    },
+    event_stage2 = as.numeric(any(Decomposition_State >= 2)),
+    
+    time_stage3 = if (any(Decomposition_State >= 3)) {
+      min(Days_Since_Deployment[Decomposition_State >= 3])
+    } else {
+      max(Days_Since_Deployment)
+    },
+    event_stage3 = as.numeric(any(Decomposition_State >= 3)),
+    
+    time_stage4 = if (any(Decomposition_State >= 4)) {
+      min(Days_Since_Deployment[Decomposition_State >= 4])
+    } else {
+      max(Days_Since_Deployment)
+    },
+    event_stage4 = as.numeric(any(Decomposition_State >= 4)),
+    
+    time_stage5 = if (any(Decomposition_State >= 5)) {
+      min(Days_Since_Deployment[Decomposition_State >= 5])
+    } else {
+      max(Days_Since_Deployment)
+    },
+    event_stage5 = as.numeric(any(Decomposition_State >= 5)),
+    
+    .groups = "drop"
+  )
+
+print(carcass_multistage)
+# Should show 4 rows (one per carcass)
+
+# Create multi-stage survival curves
+surv_stage2 <- survfit(Surv(time_stage2, event_stage2) ~ 1, 
+                               data = carcass_multistage)
+surv_stage3 <- survfit(Surv(time_stage3, event_stage3) ~ 1, 
+                               data = carcass_multistage)
+surv_stage4 <- survfit(Surv(time_stage4, event_stage4) ~ 1, 
+                               data = carcass_multistage)
+surv_stage5 <- survfit(Surv(time_stage5, event_stage5) ~ 1, 
+                               data = carcass_multistage)
+
+
+
+# Calculate bear emergence day
+bear_emergence_day <- as.numeric(as.Date("2025-04-09") - as.Date("2025-02-14"))
+
+# Plot survival curves
+extract_surv_data <- function(fit, stage_name) {
+  tibble(
+    time = c(0, fit$time),
+    surv = c(1, fit$surv),
+    stage = stage_name
+  )
+}
+
+plot_data_clean <- bind_rows(
+  extract_surv_data(surv_stage2, "Stage 2"),
+  extract_surv_data(surv_stage3, "Stage 3"),
+  extract_surv_data(surv_stage4, "Stage 4"),
+  extract_surv_data(surv_stage5, "Stage 5")
+)
+
+ggplot(plot_data_clean, aes(x = time, y = surv, color = stage)) +
+  geom_step(size = 1.2) +
+  geom_vline(xintercept = bear_emergence_day, linetype = "dashed", 
+             color = "#848C8E", size = 1) +
+  scale_color_manual(values = c("#fee08b", "#fc8d59", "#d73027", "#4575b4")) +
+  labs(
+    title = "Wild Pig Carcass Decomposition Progression in Alberta",
+    x = "Days Since Deployment",
+    y = "Proportion Not Yet Reached Stage",
+    color = "Decomposition Stage"
+  ) +
+  annotate("text", x = bear_emergence_day + 5, y = 0.1, 
+           label = "Bear Emergence", angle = 90, size = 3, hjust = 0, color = "#848C8E") +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "horizontal"
+  )
+
+
+# 2. Individual Deomposition Trajectories
+carcass_trajectories <- decomposition_cleaned %>%
+  group_by(Carcass_ID, Days_Since_Deployment) %>%
+  slice(1) %>%  # Take the first observation for each carcass-day
+  ungroup() %>%
+  select(Carcass_ID, Days_Since_Deployment, Decomposition_State)
+
+ggplot(carcass_trajectories, 
+       aes(x = Days_Since_Deployment, y = Decomposition_State, 
+           color = Carcass_ID, group = Carcass_ID)) +
+  geom_line(size = 1, alpha = 0.7) +  
+  geom_point(size = 2, alpha = 0.8) + 
+  geom_vline(xintercept = bear_emergence_day, linetype = "dashed", 
+             color = "#848C8E", size = 1) +
+  scale_y_continuous(breaks = 1:5, 
+                     labels = c("Stage 1 (Intact)", 
+                                "Stage 2 (Partial)", 
+                                "Stage 3 (Opened)", 
+                                "Stage 4 (Scattered)", 
+                                "Stage 5 (Remains)"),
+                     trans = "reverse") +  # This flips the y-axis
+  scale_color_manual(values = c("#f6c28b", "#7fb069", "#ca3c25", "#5296a5")) +
+  labs(
+    title = "Individual Carcass Decomposition Trajectories",
+    x = "Days Since Deployment",
+    y = "Decomposition Stage",
+    color = "Carcass"
+  ) + 
+   annotate("text", x = bear_emergence_day + 4, y = 1, 
+           label = "Bear Emergence", angle = 90, size = 2.5, hjust = 5, color = "#848C8E") +
+  theme_minimal()
+
+# Summary Table
+# Extract the actual times from your carcass_multistage data
+stage_times <- carcass_multistage %>%
+  select(Carcass_ID, time_stage2, time_stage3, time_stage4, time_stage5)
+
+print(stage_times)
+
+# Calculate medians directly
+medians_direct <- data.frame(
+  Stage = c("Stage 2", "Stage 3", "Stage 4", "Stage 5"),
+  Median = c(
+    median(stage_times$time_stage2, na.rm = TRUE),
+    median(stage_times$time_stage3, na.rm = TRUE), 
+    median(stage_times$time_stage4, na.rm = TRUE),
+    median(stage_times$time_stage5, na.rm = TRUE)
+  ),
+  Values = c(
+    paste(sort(stage_times$time_stage2), collapse = ", "),
+    paste(sort(stage_times$time_stage3), collapse = ", "),
+    paste(sort(stage_times$time_stage4), collapse = ", "),
+    paste(sort(stage_times$time_stage5), collapse = ", ")
+  )
+)
+
+print(medians_direct)
+
+
+# 3. Summary table of progression through stages
+stage_progression <- decomposition_cleaned %>%
+  group_by(Carcass_ID) %>%
+  summarize(
+    Stage_1_to_2 = if (any(Decomposition_State >= 2)) {
+      min(Days_Since_Deployment[Decomposition_State >= 2])
+    } else {
+      NA_real_
+    },
+    Stage_2_to_3 = if (any(Decomposition_State >= 3)) {
+      min(Days_Since_Deployment[Decomposition_State >= 3])
+    } else {
+      NA_real_
+    },
+    Stage_3_to_4 = if (any(Decomposition_State >= 4)) {
+      min(Days_Since_Deployment[Decomposition_State >= 4])
+    } else {
+      NA_real_
+    },
+    Stage_4_to_5 = if (any(Decomposition_State >= 5)) {
+      min(Days_Since_Deployment[Decomposition_State >= 5])
+    } else {
+      NA_real_
+    },
+    .groups = "drop"
+  ) %>%
+  # Add bear emergence reference
+  mutate(
+    Bear_Emergence = 54,  # Day when bears emerged
+    Stage_2_vs_Bears = Stage_1_to_2 - Bear_Emergence,
+    Stage_3_vs_Bears = Stage_2_to_3 - Bear_Emergence,
+    Stage_4_vs_Bears = Stage_3_to_4 - Bear_Emergence,
+    Stage_5_vs_Bears = Stage_4_to_5 - Bear_Emergence
+  )
+
+print(stage_progression)
+```
+
+## Carcass Detection
+
+1.  Detection Analysis: overall and by altitude
+2.  Carcass observability
+3.  Detection Probability using mixed model effects
+4.  Thermal Contrast Comparison
+
+```{r}
+#| label: carcass_detection_analysis
+
+
+# 1. Carecass Detection Analysis
+detection_check <- drone_clean %>%
+  filter(!is.na(Flyout_ID)) %>%
+  summarise(
+    # Basic counts
+    total_observations = n(),
+    unique_flyouts = n_distinct(Flyout_ID),
+    
+    # Flight detection
+    flight_true = sum(Carcass_detect_flight == TRUE, na.rm = TRUE),
+    flight_false = sum(Carcass_detect_flight == FALSE, na.rm = TRUE), 
+    flight_na = sum(is.na(Carcass_detect_flight)),
+    flight_valid = flight_true + flight_false,
+    flight_rate = round((flight_true / flight_valid) * 100, 1),
+    
+    # Image detection  
+    image_true = sum(Carcass_detect_image == TRUE, na.rm = TRUE),
+    image_false = sum(Carcass_detect_image == FALSE, na.rm = TRUE),
+    image_na = sum(is.na(Carcass_detect_image)),
+    image_valid = image_true + image_false,
+    image_rate = round((image_true / image_valid) * 100, 1)
+  )
+
+cat("\n--- Carcass Detection Rates Overall ---\n")
+print(detection_check)
+
+# Detection by altitude
+detection_by_altitude <- drone_clean %>%
+  filter(!is.na(Flyout_ID)) %>%
+  group_by(Altitude) %>%
+  summarise(
+    n_surveillance_attempts = n(),
+    Image_detections = sum(Carcass_detect_image, na.rm = TRUE),
+    Flight_detections = sum(Carcass_detect_flight, na.rm = TRUE),
+    Detection_rate_image = round(mean(Carcass_detect_image, na.rm = TRUE) * 100, 1),
+    Detection_rate_flight = round(mean(Carcass_detect_flight, na.rm = TRUE) * 100, 1),
+    Avg_thermal_contrast = round(mean(Thermal_Contrast_Line, na.rm = TRUE), 1),
+    .groups = 'drop'
+  )
+
+cat("\n--- Carcass Detection by Altitude ---\n")
+print(detection_by_altitude)
+
+# Agreement Detection by Flight and Image Analysis
+
+agreement_data <- drone_clean %>%
+  filter(!is.na(Carcass_detect_flight) & !is.na(Carcass_detect_image)) %>%
+  mutate(
+    Agreement_type = case_when(
+      Carcass_detect_flight == TRUE & Carcass_detect_image == TRUE ~ "Both Detect",
+      Carcass_detect_flight == FALSE & Carcass_detect_image == TRUE ~ "Image Only",
+      Carcass_detect_flight == TRUE & Carcass_detect_image == FALSE ~ "Flight Only",
+      Carcass_detect_flight == FALSE & Carcass_detect_image == FALSE ~ "Neither Detect"
+    )
+  )
+
+agreement_summary <- agreement_data %>%
+  count(Agreement_type) %>%
+  mutate(Percentage = round(n / sum(n) * 100, 1))
+
+cat("\n=== Detection Agreement ===\n")
+print(agreement_summary)
+
+# 2. Carcass Observability
+# Observability analysis by altitude
+observability_results <- drone_clean %>%
+  filter(!is.na(Flyout_ID)) %>%
+  group_by(Altitude) %>%
+  summarise(
+    Total_measurements = n(),
+    Clearly_visible = sum(Carcass_can_be_observed == "Yes", na.rm = TRUE),
+    Partially_visible = sum(Carcass_can_be_observed == "Partial", na.rm = TRUE), 
+    Not_visible = sum(Carcass_can_be_observed == "No", na.rm = TRUE),
+    Missing_observability = sum(is.na(Carcass_can_be_observed)),
+    
+    # Calculate percentages of valid observations
+    Valid_observations = Total_measurements - Missing_observability,
+    Percent_clearly = round((Clearly_visible / Valid_observations) * 100, 1),
+    Percent_partially = round((Partially_visible / Valid_observations) * 100, 1),
+    Percent_not_visible = round((Not_visible / Valid_observations) * 100, 1),
+    
+    # Combined "observable" category (clearly + partially)
+    Observable_total = Clearly_visible + Partially_visible,
+    Percent_observable = round((Observable_total / Valid_observations) * 100, 1),
+    .groups = 'drop'
+  )
+
+cat("\n=== Carcass Observability by Altitude ===\n")
+print(observability_results)
+
+# Create summary table
+observability_summary <- observability_results %>%
+  select(Altitude, Total_measurements, Clearly_visible, Partially_visible, 
+         Not_visible, Percent_observable) %>%
+  rename(
+    "Altitude (m)" = Altitude,
+    "Total Attempts" = Total_measurements,
+    "Clearly Visible" = Clearly_visible,
+    "Partially Visible" = Partially_visible,
+    "Not Visible" = Not_visible,
+    "% Observable" = Percent_observable
+  )
+
+print(observability_summary)
+
+# 3. Detection Probability using Mixed Model Effects
+
+# Data Preparation
+detection_data_mme <- detection_long %>%
+  mutate(
+    #Random effect grouping variables
+    Carcass_ID          = as.factor(Carcass_ID),
+    Air_Temperature     = as.numeric(Air_temp),
+    Decomposition_State = as.factor(Decomposition_State),
+    Flyout_ID           = as.factor(Flyout_ID),
+    Date                = as.factor(Date),
+    FlightID            = paste(Date, Carcass_ID, sep = "_")
+    ) %>%
+  filter(!is.na(Flyout_ID))
+
+# Phase 1: Null Model Comparison
+
+cat("\n=== Phase 1: Random Effect Structure Comparison ===\n\n")
+# Model 0: Complete null (no random effects, no covariates)
+m0_null <- glm(Detection ~ 1, 
+               data = detection_data_mme, 
+               family = binomial)
+
+# Model 1: Random intercept for Carcass
+m1_carcass <- glmer(Detection ~ 1 + (1|Carcass_ID),
+                    data = detection_data_mme,
+                    family = binomial,
+                    control = glmerControl(optimizer = "bobyqa", 
+                                          optCtrl = list(maxfun = 2e5)))
+
+# Model 2: Random intercept for Date
+m2_date <- glmer(Detection ~ 1 + (1|Date),
+                 data = detection_data_mme,
+                 family = binomial,
+                 control = glmerControl(optimizer = "bobyqa", 
+                                       optCtrl = list(maxfun = 2e5)))
+
+# Model 3: Cross-classified (Carcass + Date)
+m3_cross <- glmer(Detection ~ 1 + (1|Carcass_ID) + (1|Date),
+                  data = detection_data_mme,
+                  family = binomial,
+                  control = glmerControl(optimizer = "bobyqa", 
+                                        optCtrl = list(maxfun = 2e5)))
+
+# Summary Table of Null Models
+
+cat("\n--- Model Comparison Table (Null Models) ---\n")
+
+null_comparison <- data.frame(
+  Model = c("m0_null", "m1_carcass", "m2_date", "m3_cross"),
+  Random_Effects = c("None", "(1|Carcass_ID)", "(1|Date)", "(1|Carcass_ID) + (1|Date)"),
+  AIC = c(AIC(m0_null), AIC(m1_carcass), AIC(m2_date), AIC(m3_cross)), 
+  BIC = c(BIC(m0_null), BIC(m1_carcass), BIC(m2_date), BIC(m3_cross)), 
+  logLik = c(logLik(m0_null), logLik(m1_carcass), logLik(m2_date), logLik(m3_cross))
+)
+
+null_comparison <- null_comparison %>%
+  mutate(Delta_AIC = AIC - min(AIC)) %>%
+  arrange(AIC)
+
+print(null_comparison)
+
+# Store the best model name for next phase
+best_re_structure <- "(1|Carcass_ID) + (1|Date)"
+
+# Phase 2: Univariate Covariate Testing
+
+cat("\n=== Phase 2: Univarite Covariate Testing ===\n\n")
+
+# Check for missing values in each covariate
+covariates <- c("Altitude_Continuous", "Snow_Cover", "Flies_Maggots", 
+                "Air_Temperature")
+
+cat("Missing values by covariate:\n")
+for (cov in covariates) {
+  n_missing <- sum(is.na(detection_data_mme[[cov]]))
+  cat(cov, ":", n_missing, "missing\n")
+}
+
+# Create a complete case dataset for consistent comparisons
+detection_complete <- detection_data_mme %>%
+  filter(complete.cases(.[, c("Detection", "FlightID", covariates)]))
+
+base_model_complete <- glmer(Detection ~ 1 + (1|Carcass_ID) + (1|Date),
+                             data = detection_complete,
+                             family = binomial,
+                             control = glmerControl(optimizer = "bobyqa", 
+                                                   optCtrl = list(maxfun = 2e5)))
+
+base_aic_complete <- AIC(base_model_complete)
+
+cat("Base model (complete cases) AIC:", base_aic_complete, "\n")
+cat("Base model summary:\n")
+print(summary(base_model_complete))
+
+
+# Univariate Covariate Testing
+
+# Create storage for results
+univariate_results <- data.frame(
+  Covariate = character(),
+  N_obs = numeric(),
+  AIC = numeric(),
+  BIC = numeric(),
+  logLik = numeric(),
+  Estimate = numeric(),
+  SE = numeric(),
+  z_value = numeric(),
+  p_value = numeric(),
+  Converged = logical(),
+  Singular = logical(),
+  stringsAsFactors = FALSE
+)
+
+# Test each covariate individually
+for (cov in covariates) {
+  
+  cat("\n===========================================\n")
+  cat("Testing:", cov, "\n")
+  cat("===========================================\n")
+  
+  formula_str <- paste("Detection ~", cov, "+ (1|Carcass_ID) + (1|Date)")
+  
+  tryCatch({
+    model <- glmer(as.formula(formula_str),
+                   data = detection_complete,
+                   family = binomial,
+                   control = glmerControl(optimizer = "bobyqa", 
+                                         optCtrl = list(maxfun = 2e5)))
+    
+    converged <- model@optinfo$conv$opt == 0
+    singular <- isSingular(model)
+    
+    cat("\nModel Summary:\n")
+    print(summary(model))
+    
+    # Extract coefficient for the covariate
+    coef_summary <- summary(model)$coefficients
+    coef_row <- coef_summary[cov, ]
+    
+    # Store results
+    univariate_results <- rbind(univariate_results, data.frame(
+      Covariate = cov,
+      N_obs = nrow(detection_complete),
+      AIC = AIC(model),
+      BIC = BIC(model),
+      logLik = as.numeric(logLik(model)),
+      Estimate = coef_row["Estimate"],
+      SE = coef_row["Std. Error"],
+      z_value = coef_row["z value"],
+      p_value = coef_row[grep("Pr", names(coef_row))],
+      Converged = converged,
+      Singular = singular,
+      stringsAsFactors = FALSE
+    ))
+    
+    # Likelihood ratio test vs base model
+    # cat("\n--- Likelihood Ratio Test vs Null Model ---\n")
+    # lrt <- anova(base_model_complete, model)
+    # print(lrt)
+    
+    cat("\nConvergence:", ifelse(converged, "YES", "NO"), "\n")
+    cat("Singular fit:", ifelse(singular, "YES", "NO"), "\n")
+    
+  }, error = function(e) {
+    cat("  ERROR:", e$message, "\n\n")
+  })
+}
+
+# Summary of Univariate Tests
+univariate_results <- univariate_results %>%
+  mutate(Delta_AIC = AIC - base_aic_complete,
+         Significant = p_value < 0.05) %>%
+  arrange(AIC)
+
+print(univariate_results, row.names = FALSE)
+
+# Visual summary
+cat("\n--- Significance and Model Fit ---\n")
+univariate_results %>%
+  select(Covariate, Estimate, p_value, Delta_AIC, Converged, Singular) %>%
+  mutate(
+    Sig = ifelse(p_value < 0.001, "***",
+                 ifelse(p_value < 0.01, "**",
+                        ifelse(p_value < 0.05, "*", "ns"))),
+    AIC_improvement = ifelse(Delta_AIC < -2, "YES", "NO")
+  ) %>%
+  print(row.names = FALSE)
+
+# Identify top candidates (converged, non-singular, improved AIC)
+top_covariates <- univariate_results %>%
+  filter(Converged == TRUE, 
+         Singular == FALSE,
+         Delta_AIC < 0) %>%  # Only those that improve AIC
+  arrange(AIC) %>%
+  slice(1:min(3, n()))
+
+if (nrow(top_covariates) > 0) {
+  print(top_covariates, row.names = FALSE)
+  cat("\nNumber of candidate covariates:", nrow(top_covariates), "\n")
+} else {
+  cat("No covariates improved model fit.\n")
+}
+
+# Pahse 3: Two-Covariate Models (Altitude + Each other covariate)
+
+other_covariates <- c("Snow_Cover", "Flies_Maggots", "Air_Temperature")
+
+bivariate_results <- data.frame(
+  Covariates = character(),
+  AIC = numeric(),
+  Delta_AIC = numeric(),
+  Converged = logical(),
+  Singular = logical(),
+  stringsAsFactors = FALSE
+)
+
+for (cov in other_covariates) {
+  
+  cat("\n--- Testing: Altitude_Continuous +", cov, "---\n")
+  
+  formula_str <- paste("Detection ~ Altitude_Continuous +", cov, "+ (1|Carcass_ID) + (1|Date)")
+  
+  tryCatch({
+    model <- glmer(as.formula(formula_str),
+                   data = detection_data_complete,
+                   family = binomial,
+                   control = glmerControl(optimizer = "bobyqa", 
+                                          optCtrl = list(maxfun = 2e5)))
+    
+    converged <- model@optinfo$conv$opt == 0
+    singular <- isSingular(model)
+    
+    print(summary(model)$coefficients)
+  
+    
+    # Altitude-only model
+    m_altitude <- glmer(Detection ~ Altitude_Continuous + + (1|Carcass_ID) + (1|Date),
+                        data = detection_data_complete,
+                        family = binomial,
+                        control = glmerControl(optimizer = "bobyqa", 
+                                               optCtrl = list(maxfun = 2e5)))
+    
+    # cat("\nLRT vs Altitude-only:\n")
+    # print(anova(m_altitude, model))
+    
+    bivariate_results <- rbind(bivariate_results, data.frame(
+      Covariates = paste("Altitude +", cov),
+      AIC = AIC(model),
+      Delta_AIC = AIC(model) - 60.49384,  # vs null model
+      Converged = converged,
+      Singular = singular,
+      stringsAsFactors = FALSE
+    ))
+    
+  }, error = function(e) {
+    cat("ERROR:", e$message, "\n")
+  })
+}
+
+cat("\n=== Summary of two-covariate models===\n")
+bivariate_results <- bivariate_results %>%
+  arrange(AIC)
+print(bivariate_results, row.names = FALSE)
+
+# 4. Thermal contrast comparison between detected and non-detected carcasses
+
+# Simple comparison: detected vs non-detected
+thermal_comparison <- detection_data_mme %>%
+  filter(!is.na(Thermal_Contrast_Line) & !is.na(Detection)) %>%
+  group_by(Detection) %>%
+  summarise(
+    n = n(),
+    Mean_thermal = round(mean(Thermal_Contrast_Line), 1),
+    SD_thermal = round(sd(Thermal_Contrast_Line), 1),
+    Min_thermal = round(min(Thermal_Contrast_Line), 1),
+    Max_thermal = round(max(Thermal_Contrast_Line), 1),
+    .groups = 'drop'
+  ) %>%
+  mutate(Detection_status = ifelse(Detection == 1, "Detected", "Not Detected"))
+
+print(thermal_comparison)
+
+# Simple t-test
+t_test_result <- t.test(Thermal_Contrast_Line ~ Detection, 
+                       data = detection_data_mme)
+print(t_test_result)
+
+# ROC analysis for optimal threshold
+library(pROC)
+roc_thermal <- roc(detection_data_mme$Detection, 
+                  detection_data_mme$Thermal_Contrast_Line)
+optimal_threshold <- coords(roc_thermal, "best", best.method = "youden")
+print(optimal_threshold)
+```
+
+## Carcass Interactions
+
+### Wildlife-Carcass Interactions
+
+```{r}
+#| label: Carcass_Interactions 
+
+camera_detections <- camera_detections %>%
+  mutate(datetime = ymd_hms(datetime))
+
+camera_effort <- tibble(
+  Carcass_ID = c("Carcass_1", "Carcass_2", "Carcass_3", "Carcass_4"),
+  Deploy_Date = as.Date(c("2025-02-15", "2025-02-15", "2025-02-14", "2025-02-14")),
+  Retrieval_Date = as.Date(c("2025-07-23", "2025-07-23", "2025-07-23", "2025-07-23"))
+) %>%
+  mutate(Camera_Days = as.numeric(Retrieval_Date - Deploy_Date))
+
+# ── DEFINE CONTACT CLASSIFICATION ─────────────────────────────────────────────
+
+# Contact code mapping
+contact_mapping <- tribble(
+  ~contact_code, ~contact_type, ~interaction,
+  "1", "Sniffing_with_contact", "Direct",
+  "2", "Sniffing_no_contact", "Indirect",
+  "3", "Touching_Moving", "Direct",
+  "4", "Scavenging", "Direct",
+  "5", "Passing_by", "Indirect"
+)
+
+# Color palette for plotting
+contact_colors <- c(
+  "Sniffing_with_contact" = "#fc8d59",
+  "Sniffing_no_contact" = "#4575b4",
+  "Touching_Moving" = "#fee08b",
+  "Scavenging" = "#ca3c25",
+  "Passing_by" = "#8BBEB2"
+)
+
+# ── CLEAN AND STANDARDIZE DATA ────────────────────────────────────────────────
+
+cam_clean <- camera_detections %>%
+  filter(during_active_period) %>%
+  filter(!species_common_name %in% c("NONE", "Human", "STAFF/SETUP", "Unidentified", "Vehicle")) %>%
+  mutate(
+    # Standardize contact codes
+    contact_code = case_when(
+      tag_comments == "Sniffing_with_contact" ~ "1",
+      tag_comments == "Passing_by" ~ "5",
+      str_detect(tag_comments, "^[1-5]$") ~ tag_comments,
+      is.na(tag_comments) ~ "5",  # Missing codes default to "passing by"
+      TRUE ~ NA_character_
+    ),
+    contact_code = na.omit(contact_code)
+  ) %>%
+  left_join(contact_mapping, by = "contact_code") %>%
+  arrange(location_id, species_common_name, datetime)
+
+# ── DEFINE SESSIONS (60-minute threshold) WITH BEHAVIOR ─────────────────────
+
+cam_sessions <- cam_clean %>%
+  group_by(location_id, species_common_name) %>%
+  mutate(
+    time_since_last_mins = as.numeric(difftime(datetime, lag(datetime), units = "mins")),
+    new_session = is.na(time_since_last_mins) | time_since_last_mins > 60,
+    session_id = cumsum(new_session)
+  ) %>%
+  ungroup() %>%
+  # Add behavior classification at image level
+  left_join(contact_mapping, by = "contact_code")
+
+# ── SESSION-LEVEL SUMMARIES ───────────────────────────────────────────────────
+
+sessions_summary <- cam_sessions %>%
+  group_by(location_id, species_common_name, session_id) %>%
+  summarise(
+    session_start = min(datetime),
+    session_end = max(datetime),
+    session_duration_mins = as.numeric(difftime(max(datetime), min(datetime), units = "mins")),
+    session_duration_hrs = session_duration_mins / 60,
+    n_images = n(),
+    
+    # Dominant behavior (highest contact code = most direct)
+    max_contact_code = max(as.numeric(contact_code), na.rm = TRUE),
+    session_behavior = contact_mapping$contact_type[match(max_contact_code, contact_mapping$contact_code)],
+    interaction = contact_mapping$interaction[match(max_contact_code, contact_mapping$contact_code)],
+    
+    .groups = "drop"
+  ) %>%
+  mutate(session_duration_hrs = round(session_duration_hrs, 2))
+
+# ── TIME AT CARCASS (Direct vs Indirect) ──────────────────────────────────────
+
+time_at_carcass <- cam_sessions %>%
+  group_by(location_id, species_common_name, session_id) %>%
+  arrange(datetime) %>%
+  mutate(
+    # Calculate time to next image (capped at 30 min to avoid overestimation)
+    mins_to_next = pmin(
+      as.numeric(difftime(lead(datetime), datetime, units = "mins")), 
+      30, 
+      na.rm = TRUE
+    )
+  ) %>%
+  summarise(
+    session_start = min(datetime),
+    session_end = max(datetime),
+    total_session_mins = as.numeric(difftime(max(datetime), min(datetime), units = "mins")),
+    
+    # Time by interaction type (based on contact_code)
+    time_direct_mins = sum(mins_to_next[contact_code %in% c("1", "3", "4")], na.rm = TRUE),
+    time_indirect_mins = sum(mins_to_next[contact_code %in% c("2", "5")], na.rm = TRUE),
+    
+    # Specific behaviors
+    time_scavenging_mins = sum(mins_to_next[contact_code == "4"], na.rm = TRUE),
+    
+    .groups = "drop"
+  ) %>%
+  mutate(
+    time_direct_hrs = round(time_direct_mins / 60, 2),
+    time_indirect_hrs = round(time_indirect_mins / 60, 2),
+    time_scavenging_hrs = round(time_scavenging_mins / 60, 2)
+  )
+
+species_time_summary <- time_at_carcass %>%
+  group_by(species_common_name) %>%
+  summarise(
+    total_time_direct_hrs = round(sum(time_direct_hrs), 1),
+    total_time_indirect_hrs = round(sum(time_indirect_hrs), 1),
+    total_time_scavenging_hrs = round(sum(time_scavenging_hrs), 1),
+    .groups = "drop"
+  )
+
+# ── EFFORT METRICS ────────────────────────────────────────────────────────────
+
+effort_summary <- camera_detections %>%
+  group_by(location_id) %>%
+  summarise(
+    camera_days = as.numeric(difftime(max(datetime), min(datetime), units = "days")),
+    .groups = "drop"
+  ) %>%
+  summarise(total_camera_days = sum(camera_days))
+
+# Add detection rates
+species_summary <- species_summary %>%
+  mutate(
+    sessions_per_100_days = round(100 * n_sessions / effort_summary$total_camera_days, 2),
+    direct_sessions_per_100_days = round(100 * n_direct_sessions / effort_summary$total_camera_days, 2)
+  )
+
+# ── OVERALL CONTACT SUMMARY ───────────────────────────────────────────────────
+
+contact_summary <- sessions_summary %>%
+  group_by(session_behavior, interaction) %>%
+  summarise(
+    n_events = n(),
+    n_species = n_distinct(species_common_name),
+    total_time_hrs = round(sum(session_duration_hrs), 1),
+    .groups = "drop"
+  ) %>%
+  mutate(pct_events = round(100 * n_events / sum(n_events), 1))
+
+# ── PRINT SUMMARIES ───────────────────────────────────────────────────────────
+
+cat("\n=== SPECIES SUMMARY (all metrics) ===\n")
+print(species_summary)
+
+cat("\n=== TIME AT CARCASS BY SPECIES ===\n")
+print(species_time_summary %>% arrange(desc(total_time_direct_hrs)))
+
+cat("\n=== CONTACT TYPE SUMMARY ===\n")
+print(contact_summary)
+
+# ── FIGURES ───────────────────────────────────────────────────────────────────
+
+# Panel A: Events by behavior
+p1 <- sessions_summary %>%
+  count(species_common_name, session_behavior) %>%
+  mutate(session_behavior = factor(session_behavior, levels = names(contact_colors))) %>%
+  ggplot(aes(x = reorder(species_common_name, n), y = n, fill = session_behavior)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = contact_colors, name = "Session Behavior") +
+  labs(title = "A) Number of Events by Contact Behavior",
+       x = NULL, y = "Number of Events") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom")
+
+# Panel B: Time by interaction type (Direct vs Indirect)
+direct_behaviors <- c("Sniffing_with_contact", "Touching_Moving", "Scavenging")
+indirect_behaviors <- c("Sniffing_no_contact", "Passing_by")
+
+p2 <- sessions_summary %>%
+  group_by(species_common_name, session_behavior) %>%
+  summarise(total_hours = sum(session_duration_hrs), .groups = "drop") %>%
+  mutate(
+    interaction = if_else(
+      session_behavior %in% direct_behaviors,
+      "Direct contact",
+      "Indirect contact"
+    )
+  ) %>%
+  group_by(species_common_name, interaction) %>%
+  summarise(total_hours = sum(total_hours), .groups = "drop") %>%
+  ggplot(aes(x = reorder(species_common_name, total_hours), 
+             y = total_hours, fill = interaction)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(
+    values = c("Direct contact" = "#ca3c25", "Indirect contact" = "#5296a5"),
+    name = "Contact Type"
+  ) +
+  labs(title = "B) Total Time: Direct vs. Indirect Contact",
+       x = NULL, y = "Total Time (hours)") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom")
+
+# Combine
+combined <- p1 / p2 + plot_layout(heights = c(1, 1))
+print(combined)
+
+# ── TABLE FOR PUBLICATION ────────────────────────────────────────────────────
+
+publication_table <- species_summary %>%
+  left_join(species_time_summary, by = "species_common_name") %>%
+  select(
+    species_common_name, n_sessions, n_direct_sessions, 
+    sessions_per_100_days, total_time_hrs, total_time_direct_hrs,
+    mean_duration_mins, median_duration_mins
+  ) %>%
+  arrange(desc(n_sessions)) %>%
+  gt() %>%
+  tab_header(
+    title = "Table 1. Wildlife Contact Patterns at Carcass Sites",
+    subtitle = sprintf("Based on %.0f camera-days across 4 sites (Feb-Jul 2025)",
+                       effort_summary$total_camera_days)  # Changed %d to %.0f
+  ) %>%
+  cols_label(
+    species_common_name = "Species",
+    n_sessions = "Total Sessions",
+    n_direct_sessions = "Direct Contact",
+    sessions_per_100_days = "Sessions per 100 Camera-Days",
+    total_time_hrs = "Total Time (hrs)",
+    total_time_direct_hrs = "Time at Carcass (hrs)",
+    mean_duration_mins = "Mean Duration (min)",
+    median_duration_mins = "Median Duration (min)"
+  ) %>%
+  fmt_number(columns = c(n_sessions, n_direct_sessions), decimals = 0) %>%
+  fmt_number(columns = c(sessions_per_100_days, total_time_hrs, total_time_direct_hrs,
+                         mean_duration_mins, median_duration_mins), decimals = 1)
+
+print(publication_table)
+
+# ══════════════════════════════════════════════════════════════════════════════
+```
+
+### Wild Pig-Carcass Interactions
+
+```{r}
+#| label: wildpig-carcass_interactions
+
+# ── INDIVIDUAL-LEVEL CONTACTS ────────────────────────────────────────────────
+
+individual_contacts <- wildpig_contacts %>%
+  filter(Individual_Type %in% c("Solitary_Male", "Sow")) %>%
+  group_by(Carcass_ID, Subject, Individual_Type) %>%
+  summarise(
+    N_Contacts = n(),
+    N_Direct_Contacts = sum(Contact_Type_Max == "DIRECT"),
+    N_Sniff_Contacts = sum(Contact_Type_Max == "SNIFF"),
+    N_Site_Only = sum(Contact_Type_Max == "SITE"),
+    Events_List = paste(Event_ID, collapse = ", "),
+    .groups = "drop"
+  )
+
+# ── PIGLET GROUP CONTACTS ────────────────────────────────────────────────────
+
+piglet_contacts <- wildpig_contacts %>%
+  filter(Individual_Type %in% c("Piglet", "Piglet_Group")) %>%
+  group_by(Event_ID, Carcass_ID) %>%
+  summarise(
+    Piglets_Max_Contact = case_when(
+      any(Contact_Type_Max == "DIRECT") ~ "DIRECT",
+      any(Contact_Type_Max == "SNIFF") ~ "SNIFF",
+      any(Contact_Type_Max == "SITE") ~ "SITE",
+      TRUE ~ "NONE"
+    ),
+    N_Individual_Piglets = n(),
+    .groups = "drop"
+  ) %>%
+  group_by(Carcass_ID) %>%
+  summarise(
+    Subject = "Piglets",
+    Individual_Type = "Group",
+    N_Contacts = n(),
+    N_Direct_Contacts = sum(Piglets_Max_Contact == "DIRECT"),
+    N_Sniff_Contacts = sum(Piglets_Max_Contact == "SNIFF"),
+    N_Site_Only = sum(Piglets_Max_Contact == "SITE"),
+    Events_List = paste(Event_ID, collapse = ", "),
+    Mean_Piglets_Per_Event = round(mean(N_Individual_Piglets), 1),
+    .groups = "drop"
+  )
+
+# ── SOUNDER-LEVEL CONTACTS ───────────────────────────────────────────────────
+
+sounder_contacts <- wildpig_contacts %>%
+  filter(Individual_Type %in% c("Piglet", "Piglet_Group", "Sow")) %>%
+  group_by(Event_ID, Carcass_ID) %>%
+  summarise(
+    Sounder_Max_Contact = case_when(
+      any(Contact_Type_Max == "DIRECT") ~ "DIRECT",
+      any(Contact_Type_Max == "SNIFF") ~ "SNIFF",
+      any(Contact_Type_Max == "SITE") ~ "SITE",
+      TRUE ~ "NONE"
+    ),
+    Has_Sow = any(Individual_Type == "Sow"),
+    Has_Piglets = any(Individual_Type %in% c("Piglet", "Piglet_Group")),
+    N_Piglets = sum(Individual_Type %in% c("Piglet", "Piglet_Group")),
+    .groups = "drop"
+  ) %>%
+  group_by(Carcass_ID) %>%
+  summarise(
+    Subject = "Sounder",
+    Individual_Type = "Group",
+    N_Contacts = n(),
+    N_Direct_Contacts = sum(Sounder_Max_Contact == "DIRECT"),
+    N_Sniff_Contacts = sum(Sounder_Max_Contact == "SNIFF"),
+    N_Site_Only = sum(Sounder_Max_Contact == "SITE"),
+    Events_List = paste(Event_ID, collapse = ", "),
+    Mean_Piglets_Per_Event = round(mean(N_Piglets), 1),
+    .groups = "drop"
+  )
+
+# ── COMBINED CONTACT SUMMARY ─────────────────────────────────────────────────
+
+contact_summary_by_subject <- bind_rows(
+  individual_contacts,
+  piglet_contacts,
+  sounder_contacts
+) %>%
+  arrange(Carcass_ID, desc(Individual_Type), Subject)
+
+# ── UNIQUE EVENT RATES (FOR ASF MODEL) ───────────────────────────────────────
+
+contact_rates_unique_events <- camera_effort %>%
+  left_join(
+    wildpig_contacts %>%
+      # Don't count Sounder or Piglets groups (avoid double-counting)
+      filter(!(Subject %in% c("Sounder", "Piglets"))) %>%
+      group_by(Carcass_ID) %>%
+      summarise(
+        Total_Events = n_distinct(Event_ID),
+        Total_Direct_Events = n_distinct(Event_ID[Contact_Type_Max == "DIRECT"]),
+        .groups = "drop"
+      ),
+    by = "Carcass_ID"
+  ) %>%
+  mutate(
+    Event_Rate_per_CamDay = Total_Events / Camera_Days,
+    Direct_Event_Rate_per_CamDay = Total_Direct_Events / Camera_Days
+  )
+
+# ── EVENT-LEVEL SUMMARY ──────────────────────────────────────────────────────
+
+event_summary_wide <- wildpig_contacts %>%
+  group_by(Event_ID, Carcass_ID) %>%
+  summarise(
+    Subjects = paste(unique(Subject), collapse = ", "),
+    N_Subjects = n_distinct(Subject),
+    Max_Contact = case_when(
+      any(Contact_Type_Max == "DIRECT") ~ "DIRECT",
+      any(Contact_Type_Max == "SNIFF") ~ "SNIFF",
+      any(Contact_Type_Max == "SITE") ~ "SITE",
+      TRUE ~ "NONE"
+    ),
+    Has_Video = any(Has_Video),
+    Has_Stills = any(Has_Stills),
+    N_Piglets = sum(Individual_Type == "Piglet"),
+    Has_Sow = any(Individual_Type == "Sow"),
+    Group_Type = case_when(
+      any(Individual_Type == "Sow") & N_Piglets > 0 ~ "Sounder",
+      any(Individual_Type == "Solitary_Male") ~ "Solitary Male",
+      TRUE ~ "Other"
+    ),
+    .groups = "drop"
+  ) %>%
+  left_join(event_meta %>% select(Event_ID, Event_Date), by = "Event_ID") %>%
+  arrange(Event_Date) %>%
+  select(Event_ID, Event_Date, Carcass_ID, Group_Type, N_Subjects,
+         N_Piglets, Max_Contact, Has_Video, Has_Stills)
+
+# ── DURATION DATA FOR VISUALIZATION ──────────────────────────────────────────
+
+all_long <- bind_rows(
+  # Video data
+  contact_summary_video %>%
+    select(Event_ID, Carcass_ID, Subject, Individual_Type,
+           Total_Duration_s_DIRECT, Total_Duration_s_SNIFF, Total_Duration_s_SITE) %>%
+    pivot_longer(
+      cols = starts_with("Total_Duration_s_"),
+      names_to = "Contact_Type",
+      values_to = "Duration_s",
+      names_prefix = "Total_Duration_s_"
+    ) %>%
+    mutate(
+      Media_Type = "Videos",
+      Duration_s = replace_na(Duration_s, 0)
+    ),
+  
+  # Stills data
+  contact_summary_stills %>%
+    mutate(
+      DIRECT = if_else(Contact_Type_Max == "DIRECT", Duration_to_Use_s, 0),
+      SNIFF = if_else(Contact_Type_Max == "SNIFF", Duration_to_Use_s, 0),
+      SITE = if_else(Contact_Type_Max == "SITE", Duration_to_Use_s, 0)
+    ) %>%
+    group_by(Event_ID, Carcass_ID, Subject, Individual_Type) %>%
+    summarise(
+      DIRECT = sum(DIRECT, na.rm = TRUE),
+      SNIFF = sum(SNIFF, na.rm = TRUE),
+      SITE = sum(SITE, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    pivot_longer(
+      cols = c(DIRECT, SNIFF, SITE),
+      names_to = "Contact_Type",
+      values_to = "Duration_s"
+    ) %>%
+    mutate(Media_Type = "Images")
+) %>%
+  mutate(
+    Event_ID = factor(Event_ID, levels = c("Event_1", "Event_2", "Event_3", "Event_4")),
+    Contact_Type = factor(Contact_Type, levels = c("DIRECT", "SNIFF", "SITE")),
+    Media_Type = factor(Media_Type, levels = c("Videos", "Images"))
+  ) %>%
+  filter(Duration_s > 0)
+
+# ── VISUALIZATIONS ───────────────────────────────────────────────────────────
+
+# Update contact type labels in all_long
+all_long <- all_long %>%
+  mutate(
+    Contact_Type_Label = factor(
+      Contact_Type,
+      levels = c("DIRECT", "SNIFF", "SITE"),
+      labels = c("Direct Contact", "Indirect Contact", "On Site")
+    )
+  )
+
+# Update colors to match new labels
+contact_colours_new <- c(
+  "Direct Contact"   = "#ca3c25",
+  "Indirect Contact" = "#fc8d59",
+  "On Site"          = "#5296a5"
+)
+
+p1_data <- all_long %>%
+  group_by(Event_ID, Contact_Type_Label, Media_Type) %>%
+  summarise(Total_s = sum(Duration_s, na.rm = TRUE), .groups = "drop")
+
+# Calculate max values per facet for appropriate limits
+max_vals <- p1_data %>%
+  group_by(Media_Type) %>%
+  summarise(Max_Total = max(Total_s) * 1.1, .groups = "drop")
+
+p1_data <- all_long %>%
+  group_by(Event_ID, Contact_Type_Label, Media_Type) %>%
+  summarise(Total_s = sum(Duration_s, na.rm = TRUE), .groups = "drop")
+
+# Calculate max values per facet for appropriate limits
+max_vals <- p1_data %>%
+  group_by(Media_Type) %>%
+  summarise(Max_Total = max(Total_s) * 1.1, .groups = "drop")
+
+cat("\n=== Max values per media type ===\n")
+print(max_vals)
+
+# Create plot with custom y-axis limits
+p1 <- ggplot(p1_data, aes(x = Event_ID, y = Total_s, fill = Contact_Type_Label)) +
+  geom_col(position = "stack", width = 0.6, colour = "white", linewidth = 0.5) +
+  geom_text(
+    aes(label = if_else(Total_s >= 3, paste0(round(Total_s, 0), "s"), "")),
+    position = position_stack(vjust = 0.5),
+    colour = "white", size = 3.5, fontface = "bold"
+  ) +
+  geom_text(
+    data = p1_data %>%
+      group_by(Event_ID, Media_Type) %>%
+      summarise(Bar_Total = sum(Total_s), .groups = "drop"),
+    aes(x = Event_ID, y = Bar_Total, 
+        label = paste0(round(Bar_Total, 0), "s"),
+        fill = NULL),
+    vjust = -0.4, colour = "grey30", size = 3.5, fontface = "bold"
+  ) +
+  facet_wrap(~ Media_Type, scales = "free_y") +
+  scale_fill_manual(values = contact_colours_new, name = "Contact Type") +
+  scale_y_continuous(
+    name = "Contact duration (seconds)",
+    expand = expansion(mult = c(0, 0.12)),  # Reduced top padding
+    # Set custom limits per facet
+    limits = c(0, NA)
+  ) +
+  scale_x_discrete(name = NULL, drop = FALSE) +
+  labs(
+    title = "Wild pig contact duration by event") +
+  #   caption = "Direct Contact = physical contact  |  Indirect Contact = within ~1-2 body length  |  On Site = at carcass site"
+  # ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(face = "bold", size = 11)
+  )
+
+print(p1)
+```
+
+###   Supplementary Materials
+
+### A. Complete Camera Detection Figures
+
+```{r}
+#| label: camera_detections_a
+
+# Supplementary Material Graphs
+
+# Panel: All species 
+
+# Update colors to include Wild Pig in red
+all_species_colors <- c(
+  "Wild Pig"          = "#ca3c25",           # Red - stands out
+  "Common Raven"      = "#fee08b",       
+  "Black Bear"        = "#fc8d59",         
+  "Cougar"            = "#4575b4",             
+  "Snowshoe Hare"     = "#7fb069",    
+  "White-tailed Deer" = "#c0babc",
+  "Moose"             = "#c7ac92",      
+  "Striped Skunk"     = "#80cfa9",      
+  "Canada Lynx"       = "#5296a5",    
+  "Coyote"            = "#DAA520",  
+  "Red Squirrel"      = "#f6c28b",       
+  "Bobcat"            = "#BC8F8F",            
+  "American Robin"    = "#4682B4",     
+  "Domestic Dog"      = "#696969",      
+  "Ruffed Grouse"     = "#A0522D"      
+)
+
+# Get all species data
+all_species_data <- plot_data %>%
+  mutate(location_id = as.character(location_id)) %>%
+  arrange(location_id, datetime)
+
+p_all_species_wildpig_red <- ggplot() +
+  # Camera active periods
+  geom_segment(
+    data = cam_deployments,
+    aes(x = deployment_start, xend = deployment_end,
+        y = location_id, yend = location_id),
+    linewidth = 4, color = "gray80"
+  ) +
+  # ALL species including Wild Pig (regular thickness)
+  geom_segment(
+    data = all_species_data,
+    aes(x = datetime, xend = datetime,
+        y = as.numeric(factor(location_id, levels = unique(cam_deployments$location_id))) - tick_half,
+        yend = as.numeric(factor(location_id, levels = unique(cam_deployments$location_id))) + tick_half,
+        color = species_common_name),
+    linewidth = 1.0, alpha = 0.8
+  ) +
+  # Wild Pig AGAIN on top (thicker to make it stand out visually)
+  geom_segment(
+    data = all_species_data %>% filter(species_common_name == "Wild Pig"),
+    aes(x = datetime, xend = datetime,
+        y = as.numeric(factor(location_id, levels = unique(cam_deployments$location_id))) - tick_half * 1.2,
+        yend = as.numeric(factor(location_id, levels = unique(cam_deployments$location_id))) + tick_half * 1.2),
+    color = "#ca3c25", linewidth = 2.0, alpha = 1.0
+  ) +
+  scale_color_manual(
+    values = all_species_colors,
+    name = "Species"
+  ) +
+  scale_y_discrete(
+    name = "Carcass Location",
+    limits = unique(cam_deployments$location_id)
+  ) +
+  labs(
+    title = "Wildlife Detections at Carcass Sites",
+    subtitle = "All species detected per carcass site, wild pigs highlighted in red)",
+    x = "Date"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    legend.text = element_text(size = 9)
+  ) +
+  guides(color = guide_legend(nrow = 2, override.aes = list(linewidth = 3)))  # Make legend lines thicker
+
+print(p_all_species_wildpig_red)
+
+```
+
+### B: Sensitivity Analysis for Camera Trap Detection Event
+
+```{r}
+#| label: sensitivity_threshold_b
+
+# Test multiple thresholds
+thresholds <- c(10, 20, 30, 60, 90, 120)
+
+# Function to calculate sessions for a given threshold
+calculate_sessions <- function(data, threshold_mins) {
+  data %>%
+    arrange(location_id, species_common_name, datetime) %>%
+    group_by(location_id, species_common_name) %>%
+    mutate(
+      gap_mins = as.numeric(difftime(datetime, lag(datetime), units = "mins")),
+      new_session = is.na(gap_mins) | gap_mins > threshold_mins,
+      session_id = cumsum(new_session)
+    ) %>%
+    group_by(location_id, species_common_name, session_id) %>%
+    summarise(
+      threshold = threshold_mins,
+      session_start = min(datetime),
+      session_end = max(datetime),
+      session_duration_mins = as.numeric(difftime(max(datetime), min(datetime), units = "mins")),
+      n_images = n(),
+      has_scavenging = any(contact_code == "4"),
+      has_direct_contact = any(contact_code %in% c("1", "3", "4")),
+      .groups = "drop"
+    )
+}
+
+# Calculate for all thresholds
+all_threshold_results <- map_df(thresholds, ~calculate_sessions(cam_detections_contact, .x))
+
+# Summary by threshold and species
+threshold_summary <- all_threshold_results %>%
+  group_by(threshold, species_common_name) %>%
+  summarise(
+    n_sessions = n(),
+    scavenging_sessions = sum(has_scavenging),
+    direct_contact_sessions = sum(has_direct_contact),
+    mean_session_duration_mins = mean(session_duration_mins),
+    median_session_duration_mins = median(session_duration_mins),
+    total_session_time_hrs = sum(session_duration_mins) / 60,
+    .groups = "drop"
+  )
+
+# Overall summary
+threshold_overall <- threshold_summary %>%
+  group_by(threshold) %>%
+  summarise(
+    total_sessions = sum(n_sessions),
+    total_scavenging_sessions = sum(scavenging_sessions),
+    total_direct_sessions = sum(direct_contact_sessions),
+    n_species = n_distinct(species_common_name),
+    mean_sessions_per_species = mean(n_sessions),
+    .groups = "drop"
+  )
+
+print(threshold_overall)
+
+# Main plot: Total sessions vs threshold
+p1 <- ggplot(threshold_overall, aes(x = threshold, y = total_sessions)) +
+  geom_line(linewidth = 1.5, color = "steelblue") +
+  geom_point(size = 4, color = "steelblue") +
+  geom_text(aes(label = total_sessions), vjust = -1, fontface = "bold") +
+  scale_x_continuous(breaks = thresholds) +
+  labs(title = "Effect of Threshold on Total Number of Sessions",
+       subtitle = "All species combined",
+       x = "Session Threshold (minutes)",
+       y = "Total Number of Sessions") +
+  theme_minimal(base_size = 13) +
+  theme(panel.grid.minor = element_blank())
+
+print(p1)
+
+
+my_colors <- colorRampPalette(brewer.pal(8, "Dark2"))(15)
+
+p2 <- threshold_summary %>%
+  ggplot(aes(x = threshold, y = n_sessions, color = species_common_name)) +
+  geom_line(linewidth = 1.3) +
+  geom_point(size = 3) +
+  scale_x_continuous(breaks = thresholds) +
+  # scale_color_brewer(palette = "Dark2") +
+   scale_color_manual(values = my_colors) +
+  labs(title = "Session Count vs. Threshold by Species",
+       subtitle = "How does threshold choice affect session counts for different species?",
+       x = "Session Threshold (minutes)",
+       y = "Number of Sessions",
+       color = "Species") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right",
+        panel.grid.minor = element_blank())
+
+print(p2)
+
+p3 <- threshold_summary %>%
+  ggplot(aes(x = threshold, y = n_sessions)) +
+  geom_line(linewidth = 1.2, color = "steelblue") +
+  geom_point(size = 3, color = "steelblue") +
+  geom_text(aes(label = n_sessions), vjust = -0.8, size = 3) +
+  scale_x_continuous(breaks = thresholds) +
+  facet_wrap(~species_common_name, scales = "free_y", ncol = 3) +
+  labs(title = "Threshold Sensitivity Analysis by Species",
+       subtitle = "Each panel shows how session counts change with threshold",
+       x = "Session Threshold (minutes)",
+       y = "Number of Sessions") +
+  theme_minimal(base_size = 11) +
+  theme(panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+print(p3)
+
+# Calculate the rate of change (how fast session count decreases)
+threshold_change <- threshold_overall %>%
+  arrange(threshold) %>%
+  mutate(
+    sessions_change = total_sessions - lag(total_sessions),
+    threshold_change = threshold - lag(threshold),
+    rate_of_change = sessions_change / threshold_change,
+    pct_change = 100 * sessions_change / lag(total_sessions)
+  )
+
+print(threshold_change)
+
+# Plot rate of change
+p4 <- ggplot(threshold_change %>% filter(!is.na(rate_of_change)), 
+       aes(x = threshold, y = abs(rate_of_change))) +
+  geom_line(linewidth = 1.3, color = "darkred") +
+  geom_point(size = 4, color = "darkred") +
+  geom_text(aes(label = round(abs(rate_of_change), 1)), vjust = -1) +
+  scale_x_continuous(breaks = thresholds) +
+  labs(title = "Rate of Session Reduction",
+       subtitle = "Sessions lost per minute increase in threshold (absolute value)",
+       x = "Session Threshold (minutes)",
+       y = "Sessions Lost per Minute Increase") +
+  theme_minimal(base_size = 13) +
+  theme(panel.grid.minor = element_blank())
+
+print(p4)
+
+# Focus on scavenging behavior
+p5 <- ggplot(threshold_overall, 
+       aes(x = threshold, y = total_scavenging_sessions)) +
+  geom_line(linewidth = 1.5, color = "#8B0000") +
+  geom_point(size = 4, color = "#8B0000") +
+  geom_text(aes(label = total_scavenging_sessions), vjust = -1, fontface = "bold") +
+  scale_x_continuous(breaks = thresholds) +
+  labs(title = "Effect of Threshold on Scavenging Sessions",
+       subtitle = "Sessions with active feeding behavior",
+       x = "Session Threshold (minutes)",
+       y = "Number of Scavenging Sessions") +
+  theme_minimal(base_size = 13) +
+  theme(panel.grid.minor = element_blank())
+
+print(p5)
+
+# How does mean session duration change?
+threshold_duration <- all_threshold_results %>%
+  group_by(threshold) %>%
+  summarise(
+    mean_duration = mean(session_duration_mins),
+    median_duration = median(session_duration_mins),
+    .groups = "drop"
+  )
+
+p6 <- ggplot(threshold_duration, aes(x = threshold, y = mean_duration)) +
+  geom_line(linewidth = 1.3, color = "darkgreen") +
+  geom_point(size = 4, color = "darkgreen") +
+  geom_line(aes(y = median_duration), linewidth = 1.3, 
+            color = "orange", linetype = "dashed") +
+  geom_point(aes(y = median_duration), size = 4, color = "orange") +
+  scale_x_continuous(breaks = thresholds) +
+  annotate("text", x = 100, y = max(threshold_duration$mean_duration), 
+           label = "Mean", color = "darkgreen", fontface = "bold", size = 5) +
+  annotate("text", x = 100, y = max(threshold_duration$median_duration), 
+           label = "Median", color = "orange", fontface = "bold", size = 5) +
+  labs(title = "Session Duration vs. Threshold",
+       subtitle = "Longer thresholds → longer average sessions (fewer short visits counted separately)",
+       x = "Session Threshold (minutes)",
+       y = "Session Duration (minutes)") +
+  theme_minimal(base_size = 13)
+
+print(p6)
+
+# Create comprehensive figure
+combined <- (p1 + p5) / (p2 + p4) +
+  patchwork::plot_annotation(
+    title = "Threshold Sensitivity Analysis: Session Definition",
+    subtitle = "Examining how gap threshold affects session detection and characterization",
+    theme = theme(plot.title = element_text(size = 16, face = "bold"))
+  )
+print(combined)
+
+# Sensitivity Analysis Table
+threshold_overall %>%
+  mutate(
+    pct_reduction = round(100 * (first(total_sessions) - total_sessions) / first(total_sessions), 1)
+  ) %>%
+  gt::gt() %>%
+  tab_header(
+    title = "Threshold Sensitivity Analysis Summary",
+    subtitle = "Effect of session threshold on detection metrics"
+  ) %>%
+  cols_label(
+    threshold = "Threshold (min)",
+    total_sessions = "Total Sessions",
+    total_scavenging_sessions = "Scavenging Sessions",
+    total_direct_sessions = "Direct Contact Sessions",
+    n_species = "Species Detected",
+    mean_sessions_per_species = "Mean Sessions/Species",
+    pct_reduction = "% Reduction from 10min"
+  ) %>%
+  fmt_number(columns = c(total_sessions, total_scavenging_sessions, 
+                         total_direct_sessions, n_species), 
+             decimals = 0) %>%
+  fmt_number(columns = mean_sessions_per_species, decimals = 1) %>%
+  data_color(
+    columns = total_sessions,
+    colors = scales::col_numeric(palette = c("#d7191c", "white"), domain = NULL)
+  )
+
+
+# Look for diminishing returns - where does the curve flatten?
+threshold_overall %>%
+  mutate(
+    marginal_change = abs(total_sessions - lag(total_sessions))
+  ) %>%
+  ggplot(aes(x = threshold, y = marginal_change)) +
+  geom_line(linewidth = 1.3) +
+  geom_point(size = 4) +
+  geom_text(aes(label = marginal_change), vjust = -1, fontface = "bold") +
+  scale_x_continuous(breaks = thresholds) +
+  labs(title = "Marginal Change in Session Count",
+       subtitle = "Where does increasing threshold stop making a big difference?",
+       x = "Session Threshold (minutes)",
+       y = "Sessions Lost (from previous threshold)") +
+  theme_minimal(base_size = 13)
+```
