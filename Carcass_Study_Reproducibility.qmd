@@ -248,9 +248,33 @@ print(stage_progression)
 ```{r}
 #| label: carcass_detection_analysis
 
+# Carcass Data
+drone_cleaned <- drone_cleaned %>%
+  mutate(surveyed = !is.na(Flyout_ID)) %>%
+  mutate(registered = !is.na(Flyout_ID) & !is.na(Carcass_can_be_observed)) %>%
+  arrange(Week, Carcass_ID, Altitude)
 
-# 1. Carecass Detection Analysis
-detection_check <- drone_clean %>%
+
+
+# 1. Carcass Detection Analysis
+
+# Overall Detection
+drone_cleaned %>%
+  filter(registered) %>%
+  group_by(Flyout_ID) %>%
+  summarise(any_flight     = any(Carcass_detect_flight, na.rm = TRUE),
+            any_image      = any(Carcass_detect_image,  na.rm = TRUE),
+            any_obs        = any(Carcass_can_be_observed %in% c("Yes","Partial")),
+            any_obs_clear  = any(Carcass_can_be_observed == "Yes"),
+            .groups = "drop") %>%
+  summarise(n_flyouts  = n(),
+            flight_det = sum(any_flight),
+            image_det  = sum(any_image),
+            obs_det    = sum(any_obs),
+            obs_clear  = sum(any_obs_clear))
+
+# Detection Rates
+detection_check <- drone_cleaned %>%
   filter(!is.na(Flyout_ID)) %>%
   summarise(
     # Basic counts
@@ -258,25 +282,34 @@ detection_check <- drone_clean %>%
     unique_flyouts = n_distinct(Flyout_ID),
     
     # Flight detection
-    flight_true = sum(Carcass_detect_flight == TRUE, na.rm = TRUE),
+    flight_true  = sum(Carcass_detect_flight == TRUE, na.rm = TRUE),
     flight_false = sum(Carcass_detect_flight == FALSE, na.rm = TRUE), 
-    flight_na = sum(is.na(Carcass_detect_flight)),
+    flight_na    = sum(is.na(Carcass_detect_flight)),
     flight_valid = flight_true + flight_false,
-    flight_rate = round((flight_true / flight_valid) * 100, 1),
+    flight_rate  = round((flight_true / flight_valid) * 100, 1),
     
     # Image detection  
-    image_true = sum(Carcass_detect_image == TRUE, na.rm = TRUE),
+    image_true  = sum(Carcass_detect_image == TRUE, na.rm = TRUE),
     image_false = sum(Carcass_detect_image == FALSE, na.rm = TRUE),
-    image_na = sum(is.na(Carcass_detect_image)),
+    image_na    = sum(is.na(Carcass_detect_image)),
     image_valid = image_true + image_false,
-    image_rate = round((image_true / image_valid) * 100, 1)
-  )
+    image_rate  = round((image_true / image_valid) * 100, 1),
+    
+    
+    # Detected by observation
+    observed_true    = sum(Carcass_can_be_observed == "Yes", na.rm = TRUE),
+    observed_partial = sum(Carcass_can_be_observed == "Partial", na.rm = TRUE),
+    observed_false   = sum(Carcass_can_be_observed == "No", na.rm = TRUE),
+    observed_na      = sum(is.na(Carcass_can_be_observed)),
+    observed_valid   = observed_true + observed_partial + observed_false,
+    observed_rate    = round((observed_true + observed_partial) / observed_valid * 100, 1)
+     )
 
 cat("\n--- Carcass Detection Rates Overall ---\n")
 print(detection_check)
 
 # Detection by altitude
-detection_by_altitude <- drone_clean %>%
+detection_by_altitude <- drone_cleaned %>%
   filter(!is.na(Flyout_ID)) %>%
   group_by(Altitude) %>%
   summarise(
@@ -294,7 +327,7 @@ print(detection_by_altitude)
 
 # Agreement Detection by Flight and Image Analysis
 
-agreement_data <- drone_clean %>%
+agreement_data <- drone_cleaned %>%
   filter(!is.na(Carcass_detect_flight) & !is.na(Carcass_detect_image)) %>%
   mutate(
     Agreement_type = case_when(
@@ -312,9 +345,29 @@ agreement_summary <- agreement_data %>%
 cat("\n=== Detection Agreement ===\n")
 print(agreement_summary)
 
+drone_cleaned <- drone_cleaned %>%
+  mutate(
+    registered = !is.na(Flyout_ID) & !is.na(Carcass_can_be_observed),
+    impossible = Carcass_stage == "Remains" |
+      Snow_covered == TRUE |
+      Carcass_covered == TRUE
+  )
+
+drone_cleaned %>% filter(registered) %>%
+  count(impossible, Carcass_stage, Snow_covered, Carcass_covered)
+
+drone_cleaned %>% filter(registered, !impossible | is.na(impossible)) %>%
+  summarise(n_flight   = sum(!is.na(Carcass_detect_flight)),
+            det_flight = sum(Carcass_detect_flight, na.rm = TRUE),
+            n_image    = sum(!is.na(Carcass_detect_image)),
+            det_image  = sum(Carcass_detect_image, na.rm = TRUE))
+
+
+
+
 # 2. Carcass Observability
 # Observability analysis by altitude
-observability_results <- drone_clean %>%
+observability_results <- drone_cleaned %>%
   filter(!is.na(Flyout_ID)) %>%
   group_by(Altitude) %>%
   summarise(
@@ -357,6 +410,60 @@ print(observability_summary)
 # 3. Detection Probability using Mixed Model Effects
 
 # Data Preparation
+drone_cleaned <- drone_cleaned %>%
+  mutate(Date = as.Date(Date, format = "%d-%b-%y"))
+flight_dates <- as.Date(c("2025-03-19", 
+                          "2025-03-26", 
+                          "2025-04-02", 
+                          "2025-04-08", 
+                          "2025-04-16", 
+                          "2025-04-24", 
+                          "2025-04-30"))
+# Include variables from Carcass persistence analysis. Keep only temperatures at midnight
+decomposition_filtered_dates <- decomposition_cleaned %>% 
+  mutate(Date = as.Date(Photo_Date, .keep = "unused")) %>%
+  filter(Date %in% flight_dates) %>%
+  filter(Photo_Time == "00:00:00")
+
+# Prepare the analysis dataset with all covariates
+detection_data <- drone_cleaned %>%
+  left_join(decomposition_filtered_dates %>%
+              select(Carcass_ID, 
+                     Date,
+                     Days_Since_Deployment,
+                     Camera_Temperature,
+                     Historical_Temperature,
+                     Decomposition_State,
+                     Bloated,
+                     Flies_Maggot_Activity,
+                     Scavenger_Activity),
+            by = c("Carcass_ID", "Date")) %>%
+  mutate(
+    Detection_Image      = as.numeric(Carcass_detect_image),
+    Detection_Flight     = as.numeric(Carcass_detect_flight),
+    Altitude_Categorical = factor(Altitude, levels = c("15", "30", "60")),
+    Decomposition_State  = factor(Decomposition_State, levels = c("1", "2", "3", "4", "5")),
+    # Binary covariates
+    Snow_Cover           = as.numeric(Snow_covered),
+    Scavenger_Activity   = as.numeric(Scavenger_Activity),
+    Flies_Maggots        = as.numeric(Flies_Maggot_Activity)) %>%
+  # Remove rows with missing detection outcome
+  filter(!is.na(Flyout_ID))
+
+# Add Detection and Method Column 
+detection_long <- detection_data %>%
+  mutate(
+    Method = case_when(
+      Detection_Image == 1 & Detection_Flight == 1 ~ "Both",
+      Detection_Image == 1 & Detection_Flight == 0 ~ "Image",
+      Detection_Image == 0 & Detection_Flight == 1 ~ "Flight",
+      TRUE ~ "None"
+    ),
+    Detection = ifelse(Method == "None", 0, 1),  # Detection = 1 if any method detected
+    Method = factor(Method, levels = c("None", "Image", "Flight", "Both"))
+  )
+
+
 detection_data_mme <- detection_long %>%
   mutate(
     #Random effect grouping variables
@@ -369,7 +476,7 @@ detection_data_mme <- detection_long %>%
     ) %>%
   filter(!is.na(Flyout_ID))
 
-# Phase 1: Null Model Comparison
+#  Phase 1: Null Model Comparison
 
 cat("\n=== Phase 1: Random Effect Structure Comparison ===\n\n")
 # Model 0: Complete null (no random effects, no covariates)
@@ -1166,7 +1273,7 @@ p1 <- ggplot(p1_data, aes(x = Event_ID, y = Total_s, fill = Contact_Type_Label))
 print(p1)
 ```
 
-###   Supplementary Materials
+### Supplementary Materials
 
 ### A. Complete Camera Detection Figures
 
